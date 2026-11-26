@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-No user-facing changes since `2.2.2`.
+### Changed
+
+- `copy()` and `move()` now copy server-side when the container client uses a Microsoft Entra ID token credential, instead of downloading the blob and uploading it again.
 
 ## 2.2.2
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AzureOss\Storage\BlobFlysystem;
 
+use AzureOss\Identity\TokenCredential;
 use AzureOss\Storage\Blob\BlobClient;
 use AzureOss\Storage\Blob\BlobContainerClient;
 use AzureOss\Storage\Blob\Exceptions\BlobStorageException;
@@ -394,6 +395,8 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
 
             if ($this->isPublicContainer) {
                 $this->copyServerToServerWithPublicUrl($targetBlobClient, $sourceBlobClient);
+            } elseif ($sourceBlobClient->credential instanceof TokenCredential) {
+                $this->copyServerToServerWithEntraId($targetBlobClient, $sourceBlobClient);
             } elseif ($sourceBlobClient->canGenerateSasUri()) {
                 $this->copyServerToServerWithSas($targetBlobClient, $sourceBlobClient);
             } else {
@@ -405,6 +408,18 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
     }
 
     private function copyServerToServerWithPublicUrl(BlobClient $targetBlobClient, BlobClient $sourceBlobClient): void
+    {
+        $targetBlobClient->startCopyFromUri($sourceBlobClient->uri);
+        $targetBlobClient->waitForCopyCompletion();
+    }
+
+    /**
+     * Copies within the container using the client's Microsoft Entra ID credential.
+     *
+     * Source and destination share a storage account, so Azure authorizes read access to the
+     * source with the same bearer token as the Copy Blob request, and the source URI needs no SAS.
+     */
+    private function copyServerToServerWithEntraId(BlobClient $targetBlobClient, BlobClient $sourceBlobClient): void
     {
         $targetBlobClient->startCopyFromUri($sourceBlobClient->uri);
         $targetBlobClient->waitForCopyCompletion();
