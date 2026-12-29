@@ -10,10 +10,12 @@ use AzureOss\Storage\Blob\BlobContainerClient;
 use AzureOss\Storage\Blob\Exceptions\BlobStorageException;
 use AzureOss\Storage\Blob\Exceptions\UnableToGenerateSasException;
 use AzureOss\Storage\Blob\Models\Blob;
+use AzureOss\Storage\Blob\Models\BlobGetUserDelegationKeyOptions;
 use AzureOss\Storage\Blob\Models\BlobProperties;
 use AzureOss\Storage\Blob\Models\BlobRequestConditions;
 use AzureOss\Storage\Blob\Models\GetBlobsOptions;
 use AzureOss\Storage\Blob\Models\UploadBlobOptions;
+use AzureOss\Storage\Blob\Models\UserDelegationKey;
 use AzureOss\Storage\Blob\Sas\BlobSasBuilder;
 use AzureOss\Storage\BlobFlysystem\Support\ConfigArrayParser;
 use AzureOss\Storage\Common\Models\ETag;
@@ -53,6 +55,14 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
     private readonly MimeTypeDetector $mimeTypeDetector;
 
     private readonly PathPrefixer $prefixer;
+
+    /** Longest validity the service gives a user delegation key, and so a SAS signed with it. */
+    private const USER_DELEGATION_KEY_MAX_LIFETIME = '+7 days';
+
+    /** Validity requested for a user delegation key when the temporary URL expires sooner, so later URLs reuse the key. */
+    private const USER_DELEGATION_KEY_LIFETIME = '+1 day';
+
+    private ?UserDelegationKey $userDelegationKey = null;
 
     public function __construct(
         private readonly BlobContainerClient $containerClient,
@@ -446,6 +456,7 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
     /**
      * @description If isPublicContainer is true, returns the direct public URL.
      * Otherwise, Azure doesn't support permanent URLs, so we create one that lasts 1000 years.
+     * That needs a shared key credential: a URL signed with a Microsoft Entra ID credential lasts at most 7 days.
      */
     public function publicUrl(string $path, Config $config): string
     {
@@ -514,15 +525,50 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
             $sasBuilder->setContentType($contentType);
         }
 
+        $blobClient = $this->containerClient->getBlobClient($this->prefixer->prefixPath($path));
+
         try {
-            $sas = $this->containerClient
-                ->getBlobClient($this->prefixer->prefixPath($path))
-                ->generateSasUri($sasBuilder);
-        } catch (UnableToGenerateSasException $exception) {
+            $sas = $blobClient->credential instanceof TokenCredential
+                ? $blobClient->generateUserDelegationSasUri($sasBuilder, $this->userDelegationKeyFor($path, $expiresAt))
+                : $blobClient->generateSasUri($sasBuilder);
+        } catch (UnableToGenerateSasException|BlobStorageException $exception) {
             throw new UnableToGenerateTemporaryUrl($exception->getMessage(), $path, $exception);
         }
 
         return (string) $sas;
+    }
+
+    /**
+     * Returns a user delegation key that is valid until a temporary URL expires.
+     *
+     * A Microsoft Entra ID credential cannot sign a SAS itself, so the service issues a key for it. The key is kept for
+     * the lifetime of this adapter and requested again only when a URL outlives it.
+     *
+     * @throws BlobStorageException When the service refuses the key, for example because the identity lacks the permission to request one.
+     */
+    private function userDelegationKeyFor(string $path, \DateTimeInterface $expiresAt): UserDelegationKey
+    {
+        $now = new \DateTimeImmutable;
+
+        if ($expiresAt > $now->modify(self::USER_DELEGATION_KEY_MAX_LIFETIME)) {
+            throw new UnableToGenerateTemporaryUrl(
+                'A URL signed with a Microsoft Entra ID credential can be valid for at most 7 days.',
+                $path,
+            );
+        }
+
+        if ($this->userDelegationKey !== null
+            && $this->userDelegationKey->signedExpiresOn >= $expiresAt
+            && $this->userDelegationKey->signedExpiresOn > $now
+        ) {
+            return $this->userDelegationKey;
+        }
+
+        return $this->userDelegationKey = $this->containerClient
+            ->getParentBlobServiceClient()
+            ->getUserDelegationKey(new BlobGetUserDelegationKeyOptions(
+                max(\DateTimeImmutable::createFromInterface($expiresAt), $now->modify(self::USER_DELEGATION_KEY_LIFETIME)),
+            ));
     }
 
     public function checksum(string $path, Config $config): string

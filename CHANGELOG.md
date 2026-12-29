@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `temporaryUrl()` now works with a Microsoft Entra ID token credential by signing a user delegation SAS, valid for at most 7 days. The adapter requests a user delegation key on first use and reuses it.
+
 ### Changed
 
+- Requires `azure-oss/storage-blob` `^2.4`.
 - `copy()` and `move()` now copy server-side when the container client uses a Microsoft Entra ID token credential, instead of downloading the blob and uploading it again.
 
 ## 2.2.2
