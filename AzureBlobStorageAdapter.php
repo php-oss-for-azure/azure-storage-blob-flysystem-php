@@ -57,13 +57,13 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
 
     private readonly PathPrefixer $prefixer;
 
-    /** Longest validity the service gives a user delegation key, and so a SAS signed with it. */
+    /** Longest validity the service gives a user delegation key, counted from the service's own clock. */
     private const USER_DELEGATION_KEY_MAX_LIFETIME = '+7 days';
 
     /** Extra validity requested for a user delegation key beyond the temporary URL it is requested for, so later URLs reuse the key. */
     private const USER_DELEGATION_KEY_HEADROOM = '+1 day';
 
-    /** Kept clear of the longest validity when adding headroom, so a clock that runs ahead of the service does not get the key refused. */
+    /** Kept clear of the longest validity, so a clock that runs ahead of the service does not get the key refused. */
     private const USER_DELEGATION_KEY_CLOCK_SKEW = '-5 minutes';
 
     private ?UserDelegationKey $userDelegationKey = null;
@@ -462,7 +462,7 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
     /**
      * @description If isPublicContainer is true, returns the direct public URL.
      * Otherwise, Azure doesn't support permanent URLs, so we create one that lasts 1000 years.
-     * That needs a shared key credential: a URL signed with a Microsoft Entra ID credential lasts at most 7 days.
+     * That needs a shared key credential: a URL signed with a Microsoft Entra ID credential lasts just under 7 days at most.
      */
     public function publicUrl(string $path, Config $config): string
     {
@@ -559,11 +559,14 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
     private function userDelegationKeyFor(string $path, \DateTimeInterface $expiresAt): UserDelegationKey
     {
         $now = new \DateTimeImmutable;
-        $maximum = $now->modify(self::USER_DELEGATION_KEY_MAX_LIFETIME);
+        // The service refuses a key that expires more than 7 days ahead by its own clock, so a URL cannot use the last minutes.
+        $maximum = $now
+            ->modify(self::USER_DELEGATION_KEY_MAX_LIFETIME)
+            ->modify(self::USER_DELEGATION_KEY_CLOCK_SKEW);
 
         if ($expiresAt > $maximum) {
             throw new UnableToGenerateTemporaryUrl(
-                'A URL signed with a Microsoft Entra ID credential can be valid for at most 7 days.',
+                'A URL signed with a Microsoft Entra ID credential can be valid for at most 7 days, less 5 minutes to allow for clock differences.',
                 $path,
             );
         }
@@ -585,10 +588,7 @@ final class AzureBlobStorageAdapter implements ChecksumProvider, FilesystemAdapt
         }
 
         $expiresAt = \DateTimeImmutable::createFromInterface($expiresAt);
-        $keyExpiresOn = max($expiresAt, min(
-            $expiresAt->modify(self::USER_DELEGATION_KEY_HEADROOM),
-            $maximum->modify(self::USER_DELEGATION_KEY_CLOCK_SKEW),
-        ));
+        $keyExpiresOn = min($expiresAt->modify(self::USER_DELEGATION_KEY_HEADROOM), $maximum);
 
         $this->serviceClient ??= $this->containerClient->getParentBlobServiceClient();
 

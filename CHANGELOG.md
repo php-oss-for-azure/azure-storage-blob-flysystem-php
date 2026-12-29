@@ -4,7 +4,7 @@
 
 ### Added
 
-- `temporaryUrl()` now works with a Microsoft Entra ID token credential by signing a user delegation SAS, valid for at most 7 days. The adapter requests a user delegation key on first use and reuses it. The container client must use the storage account endpoint, not a custom domain.
+- `temporaryUrl()` now works with a Microsoft Entra ID token credential by signing a user delegation SAS, valid for at most 7 days less 5 minutes. The adapter requests a user delegation key on first use and reuses it. The container client must use the storage account endpoint, not a custom domain.
 
 ### Changed
 
